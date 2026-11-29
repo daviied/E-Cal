@@ -1941,12 +1941,43 @@ async function liveApply() {
   }
   const { tree, doc } = livePending;
   livePending.tree = livePending.doc = false;
+  const scrolls = liveScrolls();
   try {
     if (tree) await loadTree();
     if (tree || doc) await liveReloadDocument(doc);
   } catch {
     // the next change or reconnect tries again
   }
+  liveRestoreScrolls(scrolls);
+}
+
+// Redrawing the lines or the sidebar would otherwise jump the page back to
+// the top. Restored now and again once the math fields have laid themselves
+// out (and after the focused line has scrolled itself into view).
+function liveScrolls() {
+  const out = [];
+  const seen = new Set();
+  for (const start of [calcLinesEl, document.getElementById('tree')]) {
+    for (let el = start; el; el = el.parentElement) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        out.push([el, el.scrollTop]);
+      }
+    }
+  }
+  const page = document.scrollingElement;
+  if (page && !seen.has(page)) out.push([page, page.scrollTop]);
+  return out;
+}
+function liveRestoreScrolls(scrolls) {
+  const put = () => scrolls.forEach(([el, top]) => {
+    if (el.scrollTop !== top) el.scrollTop = top;
+  });
+  put();
+  requestAnimationFrame(() => {
+    put();
+    setTimeout(put, 120);
+  });
 }
 
 // Brings the open document up to date without disturbing it when nothing in
