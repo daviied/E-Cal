@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, hp
+from . import db, hp, live
 
 APP_PASSWORD = os.environ.get("APP_PASSWORD")
 SESSION_SECRET = os.environ.get("SESSION_SECRET")
@@ -23,6 +23,7 @@ if not SESSION_SECRET:
     raise RuntimeError("SESSION_SECRET environment variable must be set")
 
 db.init_db()
+db.listeners.append(live.changed)
 
 app = FastAPI(title="CalcVault")
 app.add_middleware(
@@ -86,7 +87,7 @@ def require_auth(request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
 
-api = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
+api = APIRouter(prefix="/api", dependencies=[Depends(require_auth), Depends(live.set_origin)])
 
 
 @api.get("/tree")
@@ -221,6 +222,7 @@ def delete_calculator(calc_id: int):
 app.include_router(auth_router)
 app.include_router(api)
 app.include_router(hp.router)
+app.include_router(live.router)
 
 
 def _file_hash(path: str) -> str:

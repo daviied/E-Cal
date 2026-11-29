@@ -18,6 +18,12 @@ math behind one input box and one output.
 - **Backend**: Python (FastAPI) + SQLite. All folders and calculators are
   stored server-side in `/app/data/calcvault.db` (mounted as `./data` on the
   host) — nothing lives in browser storage.
+- **Live updates**: every open tab and device sees a change as soon as it is
+  saved — from another tab, another device or the HP Prime sync — with no
+  refresh. The server pushes each change over a WebSocket (`/api/live`,
+  `backend/app/live.py`); where a proxy does not pass WebSockets on, the page
+  checks for changes every 5 s instead. An edit still being saved wins over a
+  change that arrives at the same moment (last save wins).
 - **Auth**: single shared password (from `APP_PASSWORD`), signed session
   cookie. No usernames/accounts, since this is meant for one person.
 - **Packaging**: Docker, meant to sit behind your own reverse proxy for TLS.
@@ -383,7 +389,12 @@ docker compose up -d
    Nginx `location / { proxy_pass http://127.0.0.1:8000; }` block, forwarding
    `X-Forwarded-Proto`, or Caddy's `reverse_proxy 127.0.0.1:8000` which sets
    forwarded headers automatically — Uvicorn runs with `--proxy-headers` so
-   it trusts them). Leave `HTTPS_ONLY=false` for plain-http/LAN-only use,
+   it trusts them). For instant live updates the proxy must also pass
+   WebSockets on: in Nginx add `proxy_http_version 1.1;`,
+   `proxy_set_header Upgrade $http_upgrade;` and
+   `proxy_set_header Connection "upgrade";` (Nginx Proxy Manager: turn on
+   "Websockets Support"; Caddy does it already). Without it, changes still
+   arrive, within about 5 s. Leave `HTTPS_ONLY=false` for plain-http/LAN-only use,
    otherwise the login cookie won't be sent back and you'll loop on the login
    screen.
 

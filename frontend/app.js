@@ -291,10 +291,13 @@ const askConfirm = (message) => askModal({ message, showInput: false });
 const askAlert = (message) => askModal({ message, showInput: false, hideCancel: true });
 
 // ---------- tiny fetch helpers ----------
+// Names this tab to the server, so the live channel can tell it which
+// changes were its own (see "live updates").
+const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CV-Client': CLIENT_ID },
     ...opts,
   });
   if (res.status === 401) {
@@ -354,6 +357,7 @@ let selected = null; // { id, kind }
 const expandedFolderIds = new Set();
 let currentCalc = null; // full calculator object being edited
 let saveTimer = null;
+let savesInFlight = 0;
 
 // ---------- auth ----------
 const loginOverlay = document.getElementById('login-overlay');
@@ -397,10 +401,12 @@ MOBILE_QUERY.addEventListener('change', applyInitialSidebarState);
 function showLogin() {
   loginOverlay.hidden = false;
   appRoot.hidden = true;
+  if (liveWs) liveWs.close();
 }
 function showApp() {
   loginOverlay.hidden = true;
   appRoot.hidden = false;
+  liveConnect();
 }
 
 document.getElementById('login-form').addEventListener('submit', async (e) => {
@@ -799,14 +805,19 @@ async function selectCalculator(id) {
 async function saveNow() {
   const doc = currentCalc;
   if (!doc) return;
-  if (doc.kind === 'global') {
-    await apiPut('/api/globals', { data: { lines: doc.data.lines } });
-  } else if (doc.kind === 'folder') {
-    await apiPatch(`/api/folders/${doc.id}`, { data: { lines: doc.data.lines } });
-  } else {
-    await apiPatch(`/api/calculators/${doc.id}`, { name: doc.name, data: doc.data });
-    const idx = treeData.calculators.findIndex((c) => c.id === doc.id);
-    if (idx >= 0) treeData.calculators[idx].name = doc.name;
+  savesInFlight++;
+  try {
+    if (doc.kind === 'global') {
+      await apiPut('/api/globals', { data: { lines: doc.data.lines } });
+    } else if (doc.kind === 'folder') {
+      await apiPatch(`/api/folders/${doc.id}`, { data: { lines: doc.data.lines } });
+    } else {
+      await apiPatch(`/api/calculators/${doc.id}`, { name: doc.name, data: doc.data });
+      const idx = treeData.calculators.findIndex((c) => c.id === doc.id);
+      if (idx >= 0) treeData.calculators[idx].name = doc.name;
+    }
+  } finally {
+    savesInFlight--;
   }
   renderTree();
 }
@@ -1836,6 +1847,165 @@ renderKeypad();
 document.getElementById('calc-more').addEventListener('click', () => {
   document.querySelector('.view-header').classList.toggle('show-more');
 });
+
+// ---------- live updates ----------
+// Every change made in another tab, on another device or by the HP Prime
+// sync reaches this page over /api/live (backend/app/live.py), and the page
+// reloads what changed: the sidebar, and the open document if it was the one
+// changed. Our own changes come back too and are skipped by CLIENT_ID. While
+// an edit here is still being saved, a change waits until the save is done
+// (the last save wins, as before). Where the socket cannot connect (a proxy
+// without WebSocket support), the page asks /api/live/version every 5 s.
+let liveWs = null;
+let liveV = null;
+let liveRetry = 0;
+let livePoll = null;
+let liveTimer = null;
+const livePending = { tree: false, doc: false };
+
+function liveConnect() {
+  if (liveWs || appRoot.hidden) return;
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/live');
+  liveWs = ws;
+  ws.onopen = () => {
+    liveRetry = 0;
+    clearInterval(livePoll);
+    livePoll = null;
+  };
+  ws.onmessage = (ev) => {
+    let m;
+    try {
+      m = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    liveMessage(m);
+  };
+  ws.onclose = () => {
+    if (liveWs === ws) liveWs = null;
+    if (appRoot.hidden) return;
+    if (!livePoll) livePoll = setInterval(livePollOnce, 5000);
+    liveRetry = Math.min(liveRetry + 1, 6);
+    setTimeout(liveConnect, 500 * 2 ** liveRetry); // 1 s, 2 s ... 32 s
+  };
+}
+
+async function livePollOnce() {
+  if (appRoot.hidden || document.hidden) return;
+  try {
+    const { v } = await apiGet('/api/live/version');
+    liveSeen(v);
+  } catch {
+    // offline for now; the next poll tries again
+  }
+}
+
+// A version we did not see arrive as a change (socket reconnected, page
+// was asleep, or polling): something may have been missed, so reload all.
+function liveSeen(v) {
+  if (liveV !== null && v !== liveV) liveQueue(true, true);
+  liveV = v;
+}
+
+function liveMessage(m) {
+  if (m.type === 'hello' || m.type === 'pong') {
+    liveSeen(m.v);
+    return;
+  }
+  if (m.type !== 'change') return;
+  liveV = m.v;
+  if (m.origin === CLIENT_ID) return;
+  const doc = currentCalc;
+  const mine =
+    doc &&
+    ((m.kind === 'calc' && doc.kind === 'calc' && doc.id === m.id) ||
+      (m.kind === 'globals' && doc.kind === 'global') ||
+      (m.kind === 'folder' && doc.kind === 'folder' && doc.id === m.id));
+  liveQueue(true, !!mine);
+}
+
+function liveQueue(tree, doc) {
+  livePending.tree = livePending.tree || tree;
+  livePending.doc = livePending.doc || doc;
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(liveApply, 250);
+}
+
+const liveBusy = () => saveTimer !== null || savesInFlight > 0 || !modalOverlay.hidden;
+
+async function liveApply() {
+  liveTimer = null;
+  if (liveBusy()) {
+    liveTimer = setTimeout(liveApply, 800);
+    return;
+  }
+  const { tree, doc } = livePending;
+  livePending.tree = livePending.doc = false;
+  try {
+    if (tree) await loadTree();
+    if (tree || doc) await liveReloadDocument(doc);
+  } catch {
+    // the next change or reconnect tries again
+  }
+}
+
+// Brings the open document up to date without disturbing it when nothing in
+// it changed; when it did change, it is redrawn and the line being edited
+// keeps the focus.
+async function liveReloadDocument(changed) {
+  const doc = currentCalc;
+  if (!doc) return;
+  let data;
+  let name = doc.name;
+  if (doc.kind === 'calc') {
+    if (!treeData.calculators.some((c) => c.id === doc.id)) {
+      clearSelection();
+      return;
+    }
+    if (!changed) return;
+    const fresh = await apiGet(`/api/calculators/${doc.id}`);
+    if (currentCalc !== doc || liveBusy()) {
+      liveQueue(false, true);
+      return;
+    }
+    data = normalizeCalcData(fresh.data);
+    name = fresh.name;
+    doc.folder_id = fresh.folder_id;
+  } else {
+    // Shared lines are edited in place in the tree's copy, which loadTree
+    // has just replaced.
+    if (doc.kind === 'global') {
+      data = treeData.globals;
+    } else {
+      const folder = treeData.folders.find((f) => f.id === doc.id);
+      if (!folder) {
+        clearSelection();
+        return;
+      }
+      if (!folder.data || !Array.isArray(folder.data.lines)) folder.data = { lines: [] };
+      data = folder.data;
+      name = 'Shared lines: ' + folder.name;
+    }
+    data.locked = false;
+  }
+  const same = name === doc.name && JSON.stringify(data) === JSON.stringify(doc.data);
+  doc.data = data;
+  doc.name = name;
+  if (same) return;
+  if (calcLinesEl.contains(document.activeElement)) pendingFocusLineId = activeLineId;
+  renderCalcView();
+}
+
+// A phone that slept may have dropped the socket or missed changes.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || appRoot.hidden) return;
+  if (liveWs && liveWs.readyState === WebSocket.OPEN) liveWs.send(JSON.stringify({ type: 'ping' }));
+  else liveConnect();
+});
+// Keeps proxies from closing a quiet socket.
+setInterval(() => {
+  if (liveWs && liveWs.readyState === WebSocket.OPEN) liveWs.send(JSON.stringify({ type: 'ping' }));
+}, 25000);
 
 applyInitialSidebarState();
 

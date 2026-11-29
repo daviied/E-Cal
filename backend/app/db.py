@@ -7,6 +7,21 @@ from datetime import datetime, timezone
 DB_PATH = os.environ.get("DB_PATH", "./data/calcvault.db")
 
 
+# Called after every committed write as listener(kind, item_id, deleted),
+# kind "calc", "folder" or "globals". main.py hooks the live channel
+# (live.py) here, so a change from the API or from the HP Prime sync
+# (hp.py) reaches every open tab.
+listeners = []
+
+
+def _changed(kind: str, item_id: int | None = None, deleted: bool = False):
+    for fn in listeners:
+        try:
+            fn(kind, item_id, deleted)
+        except Exception:  # noqa: BLE001 - a listener must never fail a write
+            pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -100,6 +115,7 @@ def set_globals(data: dict) -> dict:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (json.dumps(data),),
         )
+    _changed("globals")
     return get_globals()
 
 
@@ -122,7 +138,9 @@ def create_folder(name: str, parent_id: int | None) -> dict:
             (parent_id, name, _now()),
         )
         row = conn.execute("SELECT * FROM folders WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return _folder_out(row)
+        out = _folder_out(row)
+    _changed("folder", out["id"])
+    return out
 
 
 def update_folder(
@@ -140,13 +158,18 @@ def update_folder(
             (new_name, new_parent, new_data, folder_id),
         )
         row = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
-        return _folder_out(row)
+        out = _folder_out(row)
+    _changed("folder", folder_id)
+    return out
 
 
 def delete_folder(folder_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if ok:
+        _changed("folder", folder_id, deleted=True)
+    return ok
 
 
 def create_calculator(name: str, folder_id: int | None, kind: str) -> dict:
@@ -158,7 +181,9 @@ def create_calculator(name: str, folder_id: int | None, kind: str) -> dict:
             (folder_id, name, kind, data, now, now),
         )
         row = conn.execute("SELECT * FROM calculators WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return _calc_out(row)
+        out = _calc_out(row)
+    _changed("calc", out["id"])
+    return out
 
 
 def get_calculator(calc_id: int) -> dict | None:
@@ -182,13 +207,18 @@ def update_calculator(
             (new_name, new_folder, new_data, _now(), calc_id),
         )
         row = conn.execute("SELECT * FROM calculators WHERE id = ?", (calc_id,)).fetchone()
-        return _calc_out(row)
+        out = _calc_out(row)
+    _changed("calc", calc_id)
+    return out
 
 
 def delete_calculator(calc_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM calculators WHERE id = ?", (calc_id,))
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if ok:
+        _changed("calc", calc_id, deleted=True)
+    return ok
 
 
 def _calc_out(row) -> dict:
