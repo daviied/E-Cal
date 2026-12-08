@@ -107,6 +107,29 @@ button.primary {
   gap: 8px;
 }
 
+/* --- Export .py: the program, ready to copy --- */
+.modal-box.export-box {
+  width: min(720px, 94vw);
+  max-height: 92vh;
+  max-height: 92dvh;
+}
+#export-code {
+  width: 100%;
+  min-height: 40vh;
+  flex: 1;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 4;
+}
+
 /* --- app layout --- */
 #app {
   display: flex;

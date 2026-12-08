@@ -911,9 +911,13 @@ calcMoveSelect.addEventListener('change', async () => {
   currentCalc.folder_id = folder_id;
   await loadTree();
 });
-// Downloads the open calculator as a MicroPython program for the HP Prime
-// (the server writes it: hpprime2/sync/cvsync/pyexport.py). Saved first, so
-// the program has the latest lines.
+// Shows the open calculator as a MicroPython program for the HP Prime (the
+// server writes it: hpprime2/sync/cvsync/pyexport.py), ready to copy or
+// download. Saved first, so the program has the latest lines.
+const exportOverlay = document.getElementById('export-overlay');
+const exportCode = document.getElementById('export-code');
+const exportCopy = document.getElementById('export-copy');
+let exportName = 'calc.py';
 document.getElementById('calc-export').addEventListener('click', async () => {
   const doc = currentCalc;
   if (!doc || doc.kind !== 'calc') return;
@@ -924,18 +928,46 @@ document.getElementById('calc-export').addEventListener('click', async () => {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.detail || `Export failed (${res.status})`);
     }
-    const name = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'calc.py';
-    const url = URL.createObjectURL(await res.blob());
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportName = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'calc.py';
+    exportCode.value = await res.text();
+    document.getElementById('export-title').textContent = exportName;
+    exportCopy.textContent = 'Copy';
+    exportOverlay.hidden = false;
+    exportCode.scrollTop = 0;
   } catch (err) {
     await askAlert(err.message);
   }
+});
+exportCopy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(exportCode.value);
+  } catch {
+    // no clipboard API (plain http): copy the selection the old way
+    exportCode.focus();
+    exportCode.select();
+    document.execCommand('copy');
+  }
+  exportCopy.textContent = 'Copied';
+});
+document.getElementById('export-download').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([exportCode.value], { type: 'text/x-python' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = exportName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+const closeExport = () => {
+  exportOverlay.hidden = true;
+};
+document.getElementById('export-close').addEventListener('click', closeExport);
+exportOverlay.addEventListener('click', (e) => {
+  if (e.target === exportOverlay) closeExport();
+});
+exportOverlay.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeExport();
 });
 document.getElementById('calc-delete').addEventListener('click', async () => {
   if (!(await askConfirm(`Delete "${currentCalc.name}"?`))) return;

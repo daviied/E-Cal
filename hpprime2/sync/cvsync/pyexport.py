@@ -1,35 +1,54 @@
-"""A web calculator as a MicroPython program for the HP Prime's Python app.
+"""A web calculator as a short MicroPython program for the HP Prime's Python
+app, written the way a person would type it:
+
+    import HP as hp
+    V = hp.enter_float("Voltage: ")
+    I = hp.enter_float("Current: ")
+    R = V/I
+    hp.Output(R)  # Resistance
 
     program(calc, tree) -> the program's text
 
-The program uses the user's own helper module, HP.py (with Registers.py),
-which must be in the same Python app: `import HP as hp`. Run, it:
-  - asks for each Input with hp.enter_float (Enter leaves it unknown; r
-    recalls a register, as HP.py allows);
-  - fills in every unknown it can with hp.solve_eq, one equation at a time:
-    an equation with exactly one unknown is solved for it, again and again
-    until nothing more can be found. So a definition like P = V*I gives P
-    from V and I, and also V from P and I if V was left empty;
-  - shows each Output with hp.Output (which offers to store it in a
-    register).
-
-Lines come in the web app's order: the global lines, those of each folder
-from the outermost down to the calculator's own, then the calculator's.
-Eq lines that are equations (`=`) are what solve_eq works on; `f(x)=...`
-defines a CAS function; other Eq lines (plain expressions, inequalities)
-are left out, with a note.
-
-Every name goes to the CAS with a "z" in front (V -> zV, θ -> ztheta), so a
-variable can never be taken for a CAS command or constant (e, i, C, ...).
-The web app's log is base 10, the CAS's log10.
+HP.py (the user's helpers, with Registers.py) must be in the same Python
+app. Lines go in the web app's order, one statement each:
+  - Input           V = hp.enter_float("Voltage: ")
+  - Eq  R = ...     R = <the right side, in Python>
+  - Eq  f(x) = ...  def f(x): return ...
+  - Eq  other "="   with exactly one name not known yet at that point:
+                    x = hp.solve_eq("x^2=a", [None, a], ["x", "a"])[0]
+  - Output          hp.Output(<expression>)  # its label
+Eq lines that are not equations are left out. Shared lines (global, then
+each folder from the outermost down) come first, but only those the
+calculator actually uses. The web app's log is base 10 (math.log10).
 """
-import datetime
+import keyword
 import re
 
 from . import mathconv as M
 from .sync import GREEK_SPELLED, calc_var, web_lines
 
-CAS_NAMES = {"log": "log10"}
+PY_FUNCS = {
+    "sin": "math.sin", "cos": "math.cos", "tan": "math.tan", "asin": "math.asin",
+    "acos": "math.acos", "atan": "math.atan", "sinh": "math.sinh", "cosh": "math.cosh",
+    "tanh": "math.tanh", "asinh": "math.asinh", "acosh": "math.acosh", "atanh": "math.atanh",
+    "ln": "math.log", "log": "math.log10", "exp": "math.exp", "sqrt": "math.sqrt",
+    "abs": "abs", "floor": "math.floor", "ceil": "math.ceil", "round": "round",
+    "max": "max", "min": "min",
+}
+RESERVED = set(keyword.kwlist) | {"hp", "math", "print", "input", "abs", "round", "max", "min"}
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def py_name(name):
+    """A variable's name in Python: θ -> theta, a keyword gets a _."""
+    n = "".join(GREEK_SPELLED.get(c, c) for c in name)
+    n = re.sub(r"\W", "_", n)
+    if not n or n[0].isdigit():
+        n = "v" + n
+    return n + "_" if n in RESERVED else n
 
 
 def var_name(name):
@@ -41,33 +60,67 @@ def var_name(name):
     return n
 
 
-def cas_name(name):
-    return "z" + "".join(GREEK_SPELLED.get(c, c) for c in name)
+_PREC = {"if": 0, "cmp": 1, "+": 2, "-": 2, "*": 3, "/": 3, "neg": 4, "^": 5, "atom": 6}
 
 
-def _rename(n, funcs):
-    """The tree with every variable and user function given its CAS name."""
-    def r(x):
-        return _rename(x, funcs)
-
-    if isinstance(n, M.Sym):
-        return M.Sym(cas_name(n.name))
-    if isinstance(n, M.Bin):
-        return M.Bin(n.op, r(n.a), r(n.b))
-    if isinstance(n, M.Cmp):
-        return M.Cmp(n.op, r(n.a), r(n.b))
-    if isinstance(n, M.Neg):
-        return M.Neg(r(n.a))
-    if isinstance(n, M.Fact):
-        return M.Fact(r(n.a))
+def _prec(n):
     if isinstance(n, M.When):
-        return M.When(r(n.c), r(n.a), r(n.b))
-    if isinstance(n, M.Mat):
-        return M.Mat([[r(c) for c in row] for row in n.rows], n.vector)
+        return _PREC["if"]
+    if isinstance(n, M.Cmp):
+        return _PREC["cmp"]
+    if isinstance(n, M.Bin):
+        return _PREC[n.op]
+    if isinstance(n, M.Neg) or (isinstance(n, M.Num) and n.text.startswith("-")):
+        return _PREC["neg"]
+    return _PREC["atom"]
+
+
+def py(n, funcs):
+    """Tree -> Python expression."""
+    def wrap(child, need):
+        s = py(child, funcs)
+        return "(" + s + ")" if _prec(child) < need else s
+
+    if isinstance(n, M.Num):
+        return n.text
+    if isinstance(n, M.Sym):
+        return py_name(n.name)
+    if isinstance(n, M.Const):
+        if n.name == "i":
+            return "1j"
+        if n.name == "inf":
+            return "float('inf')"
+        return "math." + n.name
+    if isinstance(n, M.Neg):
+        return "-" + wrap(n.a, _PREC["neg"])
+    if isinstance(n, M.Bin):
+        if n.op == "^":
+            # Python's ** binds tighter than a unary minus on its left.
+            return wrap(n.a, _PREC["atom"]) + "**" + wrap(n.b, _PREC["neg"])
+        p = _PREC[n.op]
+        return wrap(n.a, p) + n.op + wrap(n.b, p + 1)
+    if isinstance(n, M.Cmp):
+        op = "==" if n.op == "=" else n.op
+        return wrap(n.a, 2) + op + wrap(n.b, 2)
+    if isinstance(n, M.Fact):
+        return "math.factorial(" + py(n.a, funcs) + ")"
+    if isinstance(n, M.When):
+        return wrap(n.a, 1) + " if " + wrap(n.c, 1) + " else " + wrap(n.b, 1)
     if isinstance(n, M.Call):
-        name = cas_name(n.name) if n.name in funcs else CAS_NAMES.get(n.name, n.name)
-        return M.Call(name, [r(a) for a in n.args])
-    return n
+        if n.name in funcs:
+            name = py_name(n.name)
+        elif n.name in PY_FUNCS:
+            name = PY_FUNCS[n.name]
+        elif n.name == "surd" and len(n.args) == 2:
+            return wrap(n.args[0], _PREC["atom"]) + "**(1/" + wrap(n.args[1], _PREC["atom"]) + ")"
+        elif n.name == "logb" and len(n.args) == 2:
+            return "math.log(" + py(n.args[0], funcs) + "," + py(n.args[1], funcs) + ")"
+        elif n.name == "mod" and len(n.args) == 2:
+            return wrap(n.args[0], 3) + "%" + wrap(n.args[1], 4)
+        else:
+            raise Unsupported("no Python for %s()" % n.name)
+        return name + "(" + ",".join(py(a, funcs) for a in n.args) + ")"
+    raise Unsupported("matrices are not exported")
 
 
 def _syms(n, out):
@@ -77,205 +130,120 @@ def _syms(n, out):
             out.append(n.name)
     for slot in getattr(n, "__slots__", ()):
         v = getattr(n, slot)
-        if isinstance(v, M.Node):
-            _syms(v, out)
-        elif isinstance(v, list):
-            for x in v:
-                if isinstance(x, list):
-                    for y in x:
-                        _syms(y, out)
-                elif isinstance(x, M.Node):
-                    _syms(x, out)
+        items = v if isinstance(v, list) else [v]
+        for x in items:
+            for y in (x if isinstance(x, list) else [x]):
+                if isinstance(y, M.Node):
+                    _syms(y, out)
     return out
 
 
-def _cas(n, funcs):
-    return M.to_prime(_rename(n, funcs)).replace("π", "pi")
+def _calls(n, out):
+    if isinstance(n, M.Call):
+        out.add(n.name)
+    for slot in getattr(n, "__slots__", ()):
+        v = getattr(n, slot)
+        items = v if isinstance(v, list) else [v]
+        for x in items:
+            for y in (x if isinstance(x, list) else [x]):
+                if isinstance(y, M.Node):
+                    _calls(y, out)
+    return out
 
 
-def _shared_chain(calc, tree):
+def _sources(calc, tree):
     folders = {f["id"]: f for f in tree.get("folders", [])}
     chain, fid, seen = [], calc.get("folder_id"), set()
     while fid in folders and fid not in seen:
         seen.add(fid)
         chain.append(folders[fid])
         fid = folders[fid].get("parent_id")
-    out = [("Global lines", (tree.get("globals") or {}).get("lines") or [])]
+    out = [(True, (tree.get("globals") or {}).get("lines") or [])]
     for f in reversed(chain):
-        out.append(('Folder "%s"' % f["name"], (f.get("data") or {}).get("lines") or []))
+        out.append((True, (f.get("data") or {}).get("lines") or []))
+    out.append((False, web_lines(calc.get("data") or {})))
     return out
 
 
-def _filename(name):
-    base = re.sub(r"[^A-Za-z0-9_]+", "_", name or "").strip("_") or "calc"
+def filename(calc):
+    base = re.sub(r"[^A-Za-z0-9_]+", "_", calc.get("name") or "").strip("_") or "calc"
     if base[0].isdigit():
         base = "c_" + base
     return base[:40] + ".py"
 
 
-def filename(calc):
-    return _filename(calc.get("name"))
-
-
-def program(calc, tree, now=None):
-    sources = _shared_chain(calc, tree) + [("This calculator", web_lines(calc.get("data") or {}))]
-    lines = [(where, l) for where, ls in sources for l in ls]
-
-    # User functions first, so a call to one is known wherever it is.
+def program(calc, tree):
+    # Each statement: (code, names it defines, names it uses, shared?)
+    stmts = []
+    skipped = []
+    known = set()
     funcs = set()
-    parsed = []
-    notes = []
-    for where, l in lines:
-        role = l.get("role") if l.get("role") in ("input", "output") else "none"
-        text = l.get({"none": "latex", "output": "expr"}.get(role, "value")) or ""
-        tree_ = None
-        if role != "input" and text.strip():
-            try:
-                tree_ = M.parse_latex(text)
-            except (M.ConvertError, IndexError, RecursionError) as e:
-                notes.append("%s: left out %r (%s)" % (where, text, e))
+    for shared, lines in _sources(calc, tree):
+        for l in lines:
+            role = l.get("role")
+            label = (l.get("label") or "").strip()
+            if role == "input":
+                v = var_name(l.get("varName"))
+                if not v:
+                    continue
+                prompt = (label or v) + ": "
+                stmts.append(("%s = hp.enter_float(%s)" % (py_name(v), _q(prompt)), {v}, set(), set(), shared))
+                known.add(v)
                 continue
-            if isinstance(tree_, M.Cmp) and tree_.op == "=" and isinstance(tree_.a, M.Call):
-                funcs.add(tree_.a.name)
-        parsed.append((where, role, l, tree_))
-
-    names = {}  # CAS name -> name shown to the user
-
-    def show(name):
-        names.setdefault(cas_name(name), name)
-        return cas_name(name)
-
-    inputs, defs, eqs, outputs = [], [], [], []
-    for where, role, l, t in parsed:
-        label = (l.get("label") or "").strip()
-        if role == "input":
-            v = var_name(l.get("varName"))
-            if not v:
-                notes.append("%s: an Input with no variable name was left out" % where)
+            text = l.get("expr" if role == "output" else "latex") or ""
+            if not text.strip():
                 continue
-            inputs.append((show(v), label or v, v))
-        elif role == "output":
-            if t is None:
-                continue
-            vs = [show(s) for s in _syms(t, [])]
             try:
-                outputs.append((label or M.to_prime(t), _cas(t, funcs), vs))
-            except M.ConvertError as e:
-                notes.append("%s: left out the Output %r (%s)" % (where, label, e))
-        elif t is not None:
-            try:
-                plain = M.to_prime(t)
-                if isinstance(t, M.Cmp) and t.op == "=" and isinstance(t.a, M.Call):
-                    defs.append((plain, _cas(t.a, funcs) + ":=" + _cas(t.b, funcs)))
+                t = M.parse_latex(text)
+                if role == "output":
+                    code = "hp.Output(%s)" % py(t, funcs) + ("  # " + label if label else "")
+                    stmts.append((code, set(), set(_syms(t, [])), _calls(t, set()), shared))
+                elif isinstance(t, M.Cmp) and t.op == "=" and isinstance(t.a, M.Call) \
+                        and all(isinstance(a, M.Sym) for a in t.a.args):
+                    funcs.add(t.a.name)
+                    params = [py_name(a.name) for a in t.a.args]
+                    code = "def %s(%s):\n    return %s" % (py_name(t.a.name), ", ".join(params), py(t.b, funcs))
+                    stmts.append((code, {"()" + t.a.name}, set(), _calls(t.b, set()), shared))
+                elif isinstance(t, M.Cmp) and t.op == "=" and isinstance(t.a, M.Sym):
+                    v = t.a.name
+                    code = "%s = %s" % (py_name(v), py(t.b, funcs))
+                    stmts.append((code, {v}, set(_syms(t.b, [])), _calls(t.b, set()), shared))
+                    known.add(v)
                 elif isinstance(t, M.Cmp) and t.op == "=":
-                    eqs.append((plain, _cas(t, funcs), [show(s) for s in _syms(t, [])]))
+                    names = _syms(t, [])
+                    unknown = [n for n in names if n not in known]
+                    if len(unknown) != 1:
+                        raise Unsupported("%d unknowns" % len(unknown))
+                    want = unknown[0]
+                    vals = ", ".join("None" if n == want else py_name(n) for n in names)
+                    code = "%s = hp.solve_eq(%s, [%s], [%s])[0]" % (
+                        py_name(want), _q(M.to_prime(t)), vals, ", ".join(_q(n) for n in names))
+                    stmts.append((code, {want}, set(names) - {want}, set(), shared))
+                    known.add(want)
                 else:
-                    notes.append("%s: %s is not an equation, so it was left out" % (where, plain))
-            except M.ConvertError as e:
-                notes.append("%s: left out a line (%s)" % (where, e))
+                    raise Unsupported("not an equation")
+            except (M.ConvertError, Unsupported, IndexError, RecursionError) as e:
+                if not shared:
+                    skipped.append("%s (%s)" % (text, e))
 
-    out = []
-    w = out.append
-    w("# CalcVault: %s" % calc.get("name", ""))
-    w("# Exported %s. Needs HP.py and Registers.py in the same Python app."
-      % (now or datetime.date.today()).isoformat())
-    w("# Enter leaves an input empty: it is then solved for, if the equations allow.")
-    for n in notes:
-        w("# Note: " + n)
-    w("import HP as hp")
-    w("from cas import caseval")
-    w("")
-    w("NAMES = {%s}" % ", ".join("%r: %r" % kv for kv in names.items()))
-    w("")
-    if defs:
-        w("# Functions")
-        for plain, cmd in defs:
-            w("caseval(%r)  # %s" % (cmd, plain))
-        w("")
-    w("# Equations, solved with hp.solve_eq: (equation, its variables)")
-    w("EQS = [")
-    for plain, eq, vs in eqs:
-        w("    (%r, [%s]),  # %s" % (eq, ", ".join(repr(v) for v in vs), plain))
-    w("]")
-    w("")
-    w("")
-    w("def ask():")
-    w("    v = {}")
-    for c, label, v in inputs:
-        prompt = label if label == v else "%s (%s)" % (label, v)
-        w("    v[%r] = hp.enter_float(%r)" % (c, prompt + ": "))
-    w("    return v")
-    w(_RUNTIME)
-    w("def show(v):")
-    if not outputs:
-        w("    print('No outputs')")
-    for label, expr, vs in outputs:
-        w("    put(v, %r, %r, [%s])" % (label, expr, ", ".join(repr(x) for x in vs)))
-    w("")
-    w("")
-    w("def main():")
-    w("    hp.Clear()")
-    w("    v = ask()")
-    w("    solve(v)")
-    w("    hp.Clear()")
-    w("    show(v)")
-    w("")
-    w("")
-    w("main()")
+    # Shared lines only where the calculator uses what they define.
+    need, keep = set(), []
+    for code, defines, uses, calls, shared in reversed(stmts):
+        wanted = not shared or (defines & need)
+        if wanted:
+            keep.append(code)
+            need |= uses | {"()" + c for c in calls}
+    keep.reverse()
+
+    out = ["import HP as hp"]
+    if any("math." in c for c in keep):
+        out.append("import math")
+    for s in skipped:
+        out.append("# left out: " + s)
+    out.append("")
+    out += keep
     return "\n".join(out) + "\n"
 
 
-# The part every program shares.
-_RUNTIME = '''
-
-def num(x):
-    try:
-        return hp.to_val(x)
-    except Exception:
-        return None
-
-
-def solve(v):
-    # Any equation with exactly one unknown is solved for it, until no
-    # equation can give anything more.
-    found = True
-    while found:
-        found = False
-        for eq, names in EQS:
-            vals = [v.get(n) for n in names]
-            if vals.count(None) != 1:
-                continue
-            want = names[vals.index(None)]
-            try:
-                ans = hp.solve_eq(eq, [None if x is None else float(x) for x in vals], names)
-            except Exception:
-                continue
-            ans = [a for a in ans if isinstance(a, (int, float))]
-            if not ans:
-                continue
-            if len(ans) > 1:
-                pick = hp.Selection(["%s = %s" % (NAMES.get(want, want), a) for a in ans])
-                try:
-                    ans = [ans[int(pick) - 1]]
-                except Exception:
-                    ans = ans[:1]
-            v[want] = ans[0]
-            found = True
-
-
-def put(v, label, expr, names):
-    missing = [NAMES.get(n, n) for n in names if v.get(n) is None]
-    print(label + ":")
-    if missing:
-        print("  unknown (needs " + ", ".join(missing) + ")")
-        return
-    if names:
-        cmd = ("approx(subst(" + expr + ",[" + ",".join(names) + "],["
-               + ",".join(str(float(v[n])) for n in names) + "]))")
-    else:
-        cmd = "approx(" + expr + ")"
-    r = caseval(cmd)
-    x = num(r)
-    hp.Output(r if x is None else x)
-
-'''
+def _q(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'

@@ -229,7 +229,7 @@ def export_micropython(calc_id: int):
     return PlainTextResponse(
         pyexport.program(calc, db.get_tree()),
         media_type="text/x-python; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="%s"' % pyexport.filename(calc)},
+        headers={"Content-Disposition": 'inline; filename="%s"' % pyexport.filename(calc)},
     )
 
 

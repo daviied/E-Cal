@@ -1,7 +1,7 @@
-"""Checks the MicroPython export (cvsync.pyexport) by running a program it
-writes on the PC, with stand-ins for the HP Prime's modules: `cas.caseval`
-is a small numeric solver (enough for these equations, not the real CAS),
-and HP.py is the user's module as they gave it, minus nothing.
+"""Checks the MicroPython export (cvsync.pyexport): the text it writes, and
+that the program runs, on the PC, with stand-ins for the HP Prime's modules:
+`cas.caseval` is a small numeric solver (enough for hp.solve_eq here, not the
+real CAS), and HP.py is the user's module as they gave it.
 
     python tests/test_pyexport.py
 """
@@ -111,9 +111,10 @@ def line(role, **kw):
 
 
 TREE = {
-    "globals": {"lines": [line("none", latex="g=9.81")]},
+    "globals": {"lines": [line("none", latex="g=9.81"), line("none", latex="c=3\\cdot10^8")]},
     "folders": [{"id": 1, "name": "Circuits", "parent_id": None,
-                 "data": {"lines": [line("none", latex="f\\left(x\\right)=2x")]}}],
+                 "data": {"lines": [line("none", latex="f\\left(x\\right)=2x"),
+                                    line("none", latex="h\\left(x\\right)=3x")]}}],
 }
 CALC = {"name": "Ohm's law", "folder_id": 1, "data": {"locked": False, "lines": [
     line("input", varName="V", label="Voltage", value="12"),
@@ -122,65 +123,50 @@ CALC = {"name": "Ohm's law", "folder_id": 1, "data": {"locked": False, "lines": 
     line("none", latex="R=\\frac{V}{I}"),
     line("none", latex="P=VI"),
     line("none", latex="x^2+1"),
+    line("none", latex="R\\cdot k=P"),
     line("output", label="Resistance", expr="R"),
     line("output", label="Power", expr="P"),
     line("output", label="Doubled", expr="f\\left(P\\right)"),
     line("output", label="Weight", expr="g\\cdot\\cos\\left(\\theta\\right)"),
     line("output", label="Log", expr="\\log\\left(100\\right)"),
+    line("output", label="k", expr="k"),
 ]}}
 
+WANT = '''import HP as hp
+import math
+# left out: x^2+1 (not an equation)
 
-def outputs(printed):
-    """{label: value printed after it} from a run's output."""
-    got, last = {}, None
-    for p in printed:
-        if p.endswith(":") and not p.startswith(("Select", "Continue")):
-            last = p[:-1]
-        elif last and p.strip() and last not in got:
-            got[last] = p.strip()
-    return got
+g = 9.81
+def f(x):
+    return 2*x
+V = hp.enter_float("Voltage: ")
+I = hp.enter_float("Current: ")
+theta = hp.enter_float("Angle: ")
+R = V/I
+P = V*I
+k = hp.solve_eq("R*k=P", [R, None, P], ["R", "k", "P"])[0]
+hp.Output(R)  # Resistance
+hp.Output(P)  # Power
+hp.Output(f(P))  # Doubled
+hp.Output(g*math.cos(theta))  # Weight
+hp.Output(math.log10(100))  # Log
+hp.Output(k)  # k
+'''
+
+
+def values(printed):
+    """What hp.Output printed: each line just before a "Store in Register" menu."""
+    return [printed[i - 1].strip() for i, p in enumerate(printed) if p.startswith("Select an Option")]
 
 
 def main():
     src = pyexport.program(CALC, TREE)
     assert pyexport.filename(CALC) == "Ohm_s_law.py", pyexport.filename(CALC)
-    compile(src, "export.py", "exec")
-    for want in ("import HP as hp", "hp.enter_float('Voltage (V): ')", "'zR=zV/zI'",
-                 "caseval('zf(zx):=2*zx')", "Note: This calculator: x^2+1 is not an equation"):
-        assert want in src, want
-
-    # Forward: V and I given.
-    got = outputs(run(src, ["12", "2", "0"]))
-    assert got["Resistance"] == "6", got
-    assert got["Power"] == "24", got
-    assert got["Doubled"] == "48", got
-    assert got["Weight"] == "9.81", got
-    assert got["Log"] == "2", got
-    print("ok   forward: R=6, P=24, f(P)=48, g*cos(0)=9.81, log(100)=2")
-
-    # Backward: I left empty, found from V and... nothing else: stays unknown.
-    got = outputs(run(src, ["12", "", "0"]))
-    assert got["Resistance"].startswith("unknown"), got
-    print("ok   an unknown that no equation can give is reported, not guessed")
-
-    # Backward through solve_eq: with P given as an input, V is found from P = V*I.
-    calc2 = dict(CALC, data={"lines": [line("input", varName="P", label="Power"),
-                                       line("input", varName="I", label="Current"),
-                                       line("input", varName="V", label="Voltage"),
-                                       line("none", latex="P=VI"),
-                                       line("output", label="Voltage out", expr="V")]})
-    got = outputs(run(pyexport.program(calc2, {"globals": {"lines": []}, "folders": []}), ["24", "2", ""]))
-    assert got["Voltage out"] == "12", got
-    print("ok   an empty input is solved for: V = 12 from P = V*I")
-
-    # Two roots: the user picks one.
-    calc3 = dict(CALC, data={"lines": [line("input", varName="x", label="x"),
-                                       line("none", latex="x^2=9"),
-                                       line("output", label="x", expr="x")]})
-    printed = run(pyexport.program(calc3, {"globals": {"lines": []}, "folders": []}), ["", "2"])
-    assert any("x = 3" in p for p in printed), printed
-    assert outputs(printed)["x"] == "3", printed
-    print("ok   more than one solution: hp.Selection picks one")
+    assert src == WANT, "\n" + src
+    print("ok   the program reads like the example (unused shared lines left out)")
+    got = values(run(src, ["12", "2", "0"]))
+    assert got == ["6.0", "24", "48", "9.81", "2.0", "4"], got
+    print("ok   runs: R=6, P=24, f(P)=48, g*cos(0)=9.81, log(100)=2, k=4 by hp.solve_eq")
     print("all export checks passed")
 
 

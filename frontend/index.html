@@ -63,7 +63,7 @@
         <button id="calc-lock-toggle">Unlocked</button>
         <div class="view-header-secondary">
           <select id="calc-move" title="Move to folder"></select>
-          <button id="calc-export" title="Download as a MicroPython program for the HP Prime's Python app (uses your HP.py)">Export .py</button>
+          <button id="calc-export" title="Show as a MicroPython program for the HP Prime's Python app (uses your HP.py)">Export .py</button>
           <button id="calc-delete" class="danger">Delete</button>
         </div>
       </div>
@@ -85,6 +85,18 @@
     <div class="modal-actions">
       <button id="modal-cancel">Cancel</button>
       <button id="modal-ok" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<div id="export-overlay" class="overlay" hidden>
+  <div class="modal-box export-box">
+    <p id="export-title"></p>
+    <textarea id="export-code" readonly spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div class="modal-actions">
+      <button id="export-download">Download</button>
+      <button id="export-copy">Copy</button>
+      <button id="export-close" class="primary">Close</button>
     </div>
   </div>
 </div>
