@@ -911,6 +911,32 @@ calcMoveSelect.addEventListener('change', async () => {
   currentCalc.folder_id = folder_id;
   await loadTree();
 });
+// Downloads the open calculator as a MicroPython program for the HP Prime
+// (the server writes it: hpprime2/sync/cvsync/pyexport.py). Saved first, so
+// the program has the latest lines.
+document.getElementById('calc-export').addEventListener('click', async () => {
+  const doc = currentCalc;
+  if (!doc || doc.kind !== 'calc') return;
+  try {
+    await flushSave();
+    const res = await fetch(`/api/calculators/${doc.id}/micropython`, { credentials: 'same-origin' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `Export failed (${res.status})`);
+    }
+    const name = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'calc.py';
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    await askAlert(err.message);
+  }
+});
 document.getElementById('calc-delete').addEventListener('click', async () => {
   if (!(await askConfirm(`Delete "${currentCalc.name}"?`))) return;
   await apiDelete(`/api/calculators/${currentCalc.id}`);

@@ -24,6 +24,16 @@ math behind one input box and one output.
   `backend/app/live.py`); where a proxy does not pass WebSockets on, the page
   checks for changes every 5 s instead. An edit still being saved wins over a
   change that arrives at the same moment (last save wins).
+- **Export .py**: a calculator's header has **Export .py**, which downloads it
+  as a MicroPython program for the HP Prime's Python app
+  (`hpprime2/sync/cvsync/pyexport.py`). The program needs your `HP.py` and
+  `Registers.py` in the same Python app (`import HP as hp`). It asks for each
+  Input with `hp.enter_float`; Enter leaves an input empty. Then every
+  equation (`=` Eq lines, global and folder shared lines included) with
+  exactly one unknown is solved with `hp.solve_eq`, again and again, so an
+  empty input is found when the equations allow. Each Output is shown with
+  `hp.Output`. `f(x)=...` lines become CAS functions; Eq lines that are not
+  equations are left out, with a note at the top of the program.
 - **Auth**: single shared password (from `APP_PASSWORD`), signed session
   cookie. No usernames/accounts, since this is meant for one person.
 - **Packaging**: Docker, meant to sit behind your own reverse proxy for TLS.

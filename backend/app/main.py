@@ -5,12 +5,17 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import db, hp, live
+
+try:
+    from cvsync import pyexport  # on the path hp.py set up
+except Exception:  # noqa: BLE001 - the rest of the app must run without it
+    pyexport = None
 
 APP_PASSWORD = os.environ.get("APP_PASSWORD")
 SESSION_SECRET = os.environ.get("SESSION_SECRET")
@@ -210,6 +215,22 @@ def update_calculator(calc_id: int, body: CalcUpdate):
     if not updated:
         raise HTTPException(status_code=404, detail="Not found")
     return updated
+
+
+# The calculator as a MicroPython program for the HP Prime's Python app,
+# using the user's HP.py helpers (hpprime2/sync/cvsync/pyexport.py).
+@api.get("/calculators/{calc_id}/micropython")
+def export_micropython(calc_id: int):
+    if pyexport is None:
+        raise HTTPException(status_code=503, detail="The export code was not found on the server")
+    calc = db.get_calculator(calc_id)
+    if not calc:
+        raise HTTPException(status_code=404, detail="Not found")
+    return PlainTextResponse(
+        pyexport.program(calc, db.get_tree()),
+        media_type="text/x-python; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="%s"' % pyexport.filename(calc)},
+    )
 
 
 @api.delete("/calculators/{calc_id}")
